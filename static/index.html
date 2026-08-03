@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ArchivAgent – Academic Explorer</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/vis-network/9.1.2/vis-network.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="bg-gray-50 dark:bg-gray-900 text-gray-800 dark:text-gray-200">
+
+    <div class="container mx-auto px-4 py-8 max-w-6xl">
+        <h1 class="text-4xl font-bold mb-2 text-blue-600 dark:text-blue-400">📚 ArchivAgent</h1>
+        <p class="text-lg text-gray-600 dark:text-gray-400 mb-8">Academic Knowledge Explorer with RAG, Knowledge Graphs &amp; Trends</p>
+
+        <!-- Upload Section -->
+        <div class="bg-white dark:bg-gray-800 p-6 rounded-lg shadow mb-6">
+            <h2 class="text-xl font-semibold mb-3">📤 Ingest DBLP Dataset</h2>
+            <input type="file" id="fileInput" accept=".xml.gz" class="block w-full text-sm text-gray-500 dark:text-gray-300 border border-gray-300 dark:border-gray-600 rounded-lg cursor-pointer bg-gray-50 dark:bg-gray-700 p-2">
+            <button id="uploadBtn" class="mt-3 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 transition">Upload &amp; Ingest</button>
+            <span id="uploadStatus" class="ml-3 text-sm"></span>
+        </div>
+
+        <!-- Query Section -->
+        <div class="bg-white dark:bg-gray-800 p-6 rounded-lg shadow mb-6">
+            <h2 class="text-xl font-semibold mb-3">🔍 Query</h2>
+            <div class="flex gap-3">
+                <input type="text" id="queryInput" placeholder="Ask a question about the academic literature..." class="flex-1 p-2 border border-gray-300 dark:border-gray-600 rounded bg-gray-50 dark:bg-gray-700" />
+                <button id="queryBtn" class="px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700 transition">Search</button>
+            </div>
+            <div id="queryStatus" class="mt-2 text-sm"></div>
+        </div>
+
+        <!-- Tabs -->
+        <div class="bg-white dark:bg-gray-800 p-6 rounded-lg shadow">
+            <div class="flex border-b border-gray-200 dark:border-gray-700 mb-4">
+                <button class="tab-btn px-4 py-2 font-medium text-blue-600 border-b-2 border-blue-600" data-tab="answer">📝 Answer</button>
+                <button class="tab-btn px-4 py-2 font-medium text-gray-500 hover:text-gray-700 dark:hover:text-gray-300" data-tab="graph">🕸️ Knowledge Graph</button>
+                <button class="tab-btn px-4 py-2 font-medium text-gray-500 hover:text-gray-700 dark:hover:text-gray-300" data-tab="trends">📊 Trends</button>
+            </div>
+
+            <div id="tab-content">
+                <!-- Answer Tab -->
+                <div id="tab-answer" class="tab-pane">
+                    <div id="answerBox" class="prose max-w-none dark:prose-invert">
+                        <p class="text-gray-500 dark:text-gray-400">Your answer will appear here.</p>
+                    </div>
+                    <div id="sourcesBox" class="mt-4 text-sm text-gray-600 dark:text-gray-400"></div>
+                </div>
+
+                <!-- Graph Tab -->
+                <div id="tab-graph" class="tab-pane hidden">
+                    <div id="graphContainer" style="height:500px; width:100%; border:1px solid #ddd; border-radius:8px;"></div>
+                </div>
+
+                <!-- Trends Tab -->
+                <div id="tab-trends" class="tab-pane hidden">
+                    <canvas id="trendsChart" height="200"></canvas>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // State
+        let currentTab = 'answer';
+        let graphData = null;
+        let trendsData = null;
+
+        // DOM refs
+        const fileInput = document.getElementById('fileInput');
+        const uploadBtn = document.getElementById('uploadBtn');
+        const uploadStatus = document.getElementById('uploadStatus');
+        const queryInput = document.getElementById('queryInput');
+        const queryBtn = document.getElementById('queryBtn');
+        const queryStatus = document.getElementById('queryStatus');
+        const answerBox = document.getElementById('answerBox');
+        const sourcesBox = document.getElementById('sourcesBox');
+        const graphContainer = document.getElementById('graphContainer');
+        const trendsChartCanvas = document.getElementById('trendsChart');
+        let trendsChartInstance = null;
+
+        // Tab switching
+        document.querySelectorAll('.tab-btn').forEach(btn => {
+            btn.addEventListener('click', function() {
+                const tab = this.dataset.tab;
+                document.querySelectorAll('.tab-btn').forEach(b => {
+                    b.classList.remove('border-blue-600', 'text-blue-600');
+                    b.classList.add('text-gray-500');
+                });
+                this.classList.add('border-blue-600', 'text-blue-600');
+                this.classList.remove('text-gray-500');
+                document.querySelectorAll('.tab-pane').forEach(p => p.classList.add('hidden'));
+                document.getElementById(`tab-${tab}`).classList.remove('hidden');
+                currentTab = tab;
+                if (tab === 'graph' && graphData) renderGraph(graphData);
+                if (tab === 'trends' && trendsData) renderTrends(trendsData);
+            });
+        });
+
+        // Upload
+        uploadBtn.addEventListener('click', async () => {
+            const file = fileInput.files[0];
+            if (!file) { uploadStatus.textContent = 'Please select a file.'; return; }
+            uploadStatus.textContent = 'Uploading...';
+            const formData = new FormData();
+            formData.append('file', file);
+            try {
+                const res = await fetch('/ingest', { method: 'POST', body: formData });
+                const data = await res.json();
+                uploadStatus.textContent = '✅ ' + (data.message || 'Uploaded successfully.');
+            } catch(e) {
+                uploadStatus.textContent = '❌ Upload failed: ' + e.message;
+            }
+        });
+
+        // Query
+        queryBtn.addEventListener('click', async () => {
+            const q = queryInput.value.trim();
+            if (!q) { queryStatus.textContent = 'Please enter a question.'; return; }
+            queryStatus.textContent = 'Searching...';
+            answerBox.innerHTML = '<p class="text-gray-500 dark:text-gray-400">Generating answer...</p>';
+            sourcesBox.innerHTML = '';
+            try {
+                const res = await fetch('/query', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ question: q, top_k: 5 })
+                });
+                const data = await res.json();
+                answerBox.innerHTML = `<div class="prose max-w-none dark:prose-invert"><p>${data.answer.replace(/\n/g, '<br>')}</p></div>`;
+                if (data.sources && data.sources.length) {
+                    let html = '<p><strong>Sources:</strong></p><ul>';
+                    data.sources.forEach((s, i) => {
+                        const meta = s.metadata || {};
+                        html += `<li><strong>${meta.title || 'Untitled'}</strong> — ${meta.authors || 'Unknown author'} (${meta.year || 'n.d.'})</li>`;
+                    });
+                    html += '</ul>';
+                    sourcesBox.innerHTML = html;
+                }
+                queryStatus.textContent = '✅ Query complete.';
+                // Fetch graph and trends for the new query
+                await fetchGraphAndTrends();
+            } catch(e) {
+                queryStatus.textContent = '❌ Query failed: ' + e.message;
+            }
+        });
+
+        async function fetchGraphAndTrends() {
+            try {
+                const gRes = await fetch('/graph');
+                graphData = await gRes.json();
+                if (currentTab === 'graph') renderGraph(graphData);
+            } catch(e) { console.error('Graph error:', e); }
+            try {
+                const tRes = await fetch('/trends');
+                trendsData = await tRes.json();
+                if (currentTab === 'trends') renderTrends(trendsData);
+            } catch(e) { console.error('Trends error:', e); }
+        }
+
+        function renderGraph(data) {
+            if (!data || !data.nodes || !data.nodes.length) {
+                graphContainer.innerHTML = '<p class="text-gray-500 p-4">No graph data available.</p>';
+                return;
+            }
+            graphContainer.innerHTML = '';
+            const networkData = {
+                nodes: data.nodes.map(n => ({ id: n.id, label: n.label, group: n.group, title: n.label })),
+                edges: data.edges.map(e => ({ from: e.from, to: e.to, label: e.label || '' }))
+            };
+            const options = {
+                nodes: { shape: 'dot', size: 12, font: { size: 12 } },
+                edges: { arrows: { to: false }, smooth: false },
+                physics: { enabled: true },
+                groups: {
+                    paper: { color: { background: '#60a5fa', border: '#2563eb' } },
+                    author: { color: { background: '#34d399', border: '#059669' } },
+                    venue: { color: { background: '#fbbf24', border: '#d97706' } }
+                }
+            };
+            const network = new vis.Network(graphContainer, networkData, options);
+        }
+
+        function renderTrends(data) {
+            if (!data || !data.length) {
+                trendsChartCanvas.parentElement.innerHTML = '<p class="text-gray-500 p-4">No trends data available.</p>';
+                return;
+            }
+            const ctx = trendsChartCanvas.getContext('2d');
+            if (trendsChartInstance) trendsChartInstance.destroy();
+            trendsChartInstance = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: data.map(d => d.year),
+                    datasets: [{
+                        label: 'Publications per Year',
+                        data: data.map(d => d.count),
+                        backgroundColor: 'rgba(59,130,246,0.6)',
+                        borderColor: 'rgb(59,130,246)',
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    plugins: {
+                        legend: { display: false }
+                    },
+                    scales: {
+                        y: { beginAtZero: true }
+                    }
+                }
+            });
+        }
+
+        // Initial load – fetch from previous query if any (none initially)
+        console.log('ArchivAgent frontend loaded.');
+    </script>
+</body>
+</html>
